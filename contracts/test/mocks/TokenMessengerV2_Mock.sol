@@ -27,6 +27,7 @@ contract TokenMessengerV2_Mock {
     ) public {
         require(!fail, "burn failed");
         IERC20(token).transferFrom(msg.sender, address(this), amount_);
+
         amount = amount_;
         domain = domain_;
         recipient = recipient_;
@@ -44,7 +45,15 @@ contract TokenMessengerV2_Mock {
         uint32 finality_,
         bytes calldata hookData_
     ) external {
-        depositForBurn(amount_, domain_, recipient_, token, caller_, maxFee, finality_);
+        depositForBurn(
+            amount_,
+            domain_,
+            recipient_,
+            token,
+            caller_,
+            maxFee,
+            finality_
+        );
         hookData = hookData_;
     }
 }

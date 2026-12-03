@@ -50,7 +50,7 @@ interface IKite {
         uint256 amount
     );
 
-    event CctpBurned(
+    event CCTPBurned(
         bytes32 indexed transferId,
         uint32 indexed destinationDomain,
         bytes32 mintRecipient,
@@ -58,7 +58,7 @@ interface IKite {
         uint256 maxFee
     );
 
-    event CctpFailed(bytes32 indexed transferId, bytes reason);
+    event CCTPFailed(bytes32 indexed transferId, bytes reason);
 
     event Recovered(
         bytes32 indexed transferId,

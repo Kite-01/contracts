@@ -7,7 +7,7 @@ import {Kite, IKite, IGeneralErrors} from "../Kite.sol";
 import {Test, Vm} from "forge-std/Test.sol";
 import {ITransfer} from "../interfaces/types/ITransfer.sol";
 import {IFee} from "../interfaces/types/IFee.sol";
-import {ICctp} from "../interfaces/types/ICctp.sol";
+import {ICCTP} from "../interfaces/types/ICCTP.sol";
 import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
@@ -112,7 +112,7 @@ contract KiteTest is Test {
                 routerAddress: address(router),
                 poolFeeTier: 3000,
                 implementation: factory.implementation(),
-                cctp: ICctp.Cctp(address(0), 0, 0, 0, "", 0, 0)
+                cctp: ICCTP.CCTP(address(0), 0, 0, 0, "", 0, 0)
             });
     }
 
@@ -1172,7 +1172,7 @@ contract KiteTest is Test {
     ) internal returns (ITransfer.Transfer memory t, TokenMessengerV2_Mock m) {
         m = new TokenMessengerV2_Mock();
         t = transfer(id(), address(usdc), 100e6, address(usdc), 100e6, 1e6);
-        t.cctp = ICctp.Cctp(
+        t.cctp = ICCTP.CCTP(
             address(m),
             27,
             bytes32(uint256(0xf0)),
@@ -1181,6 +1181,7 @@ contract KiteTest is Test {
             0,
             2000
         );
+
         usdc.mint(factory.predictAddress(t), 100e6);
     }
 
@@ -1190,7 +1191,7 @@ contract KiteTest is Test {
         );
 
         vm.expectEmit(true, true, false, true);
-        emit IKite.CctpBurned(t.id, 27, bytes32(uint256(0xf0)), 99e6, 0);
+        emit IKite.CCTPBurned(t.id, 27, bytes32(uint256(0xf0)), 99e6, 0);
         vm.prank(operator);
         factory.settle(t);
 
@@ -1223,7 +1224,7 @@ contract KiteTest is Test {
         address instance = factory.predictAddress(t);
 
         vm.expectEmit(true, false, false, false);
-        emit IKite.CctpFailed(t.id, "");
+        emit IKite.CCTPFailed(t.id, "");
         vm.prank(operator);
         factory.settle(t);
 
@@ -1265,7 +1266,8 @@ contract KiteTest is Test {
             50_000
         );
         bytes32 forwarder = 0x3de86ac50b47eaf2840fe23e48179551660fd1072fba6f445d4a6bd7af4ab93e;
-        bytes memory shop = "GCFIRY65OQE7DFP5KLNS2PF2LVZMUZYJX4OZIEQ36N2IQANUB5XVYOJR";
+        bytes
+            memory shop = "GCFIRY65OQE7DFP5KLNS2PF2LVZMUZYJX4OZIEQ36N2IQANUB5XVYOJR";
 
         ITransfer.Transfer memory t = ITransfer.Transfer({
             id: bytes32(uint256(0x7d0c3a522f1e4b8a9c610f3e2d1c4b5a)),
@@ -1280,7 +1282,7 @@ contract KiteTest is Test {
             routerAddress: address(0),
             poolFeeTier: 0,
             implementation: 0x5555555555555555555555555555555555555555,
-            cctp: ICctp.Cctp(
+            cctp: ICCTP.CCTP(
                 0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA,
                 27,
                 forwarder,

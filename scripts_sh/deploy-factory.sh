@@ -2,10 +2,6 @@
 #
 # scripts_sh/deploy-factory.sh <rpc url> [<rpc url>...] [-- <extra ignition args>]
 # FORK_URLS="<rpc url>,<rpc url>" scripts_sh/deploy-factory.sh
-#
-# Extra args after -- go to every `hardhat ignition deploy`, e.g. `-- --deployment-id my-kite`
-# (the chain id is appended to keep each chain's records apart). Everything else comes from
-# .env as usual; each URL replaces FORK_URL for its run.
 
 set -uo pipefail
 
@@ -28,13 +24,13 @@ deploy_one() {
   
   FORK_URL=$url npx hardhat ignition deploy ignition/modules/KiteFactory.ts \
     --parameters ignition/parameters/KiteFactory.json \
-    --strategy create2 --network mainnet --verify ${args[@]+"${args[@]}"} >&2
+    --network mainnet ${args[@]+"${args[@]}"} >&2
   status=$?
 
   factory=$(json_field "ignition/deployments/$deployment/deployed_addresses.json" "KiteFactoryModule#KiteFactoryProxy")
   echo "$factory"
   [ "$status" -eq 0 ] && return 0
-  [ -n "$factory" ] && return 2 # Ignition fails the run when only verification fails
+  [ -n "$factory" ] && return 2
   return 1
 }
 

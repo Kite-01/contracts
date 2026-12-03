@@ -4,7 +4,7 @@ pragma solidity ^0.8.20;
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {IGeneralErrors} from "./interfaces/IGeneralErrors.sol";
 import {ITransfer} from "./interfaces/types/ITransfer.sol";
-import {ICctp} from "./interfaces/types/ICctp.sol";
+import {ICCTP} from "./interfaces/types/ICCTP.sol";
 import {IFee} from "./interfaces/types/IFee.sol";
 import {Deployer} from "./libraries/Deployer.sol";
 import {Constants} from "./libraries/Constants.sol";
@@ -31,6 +31,11 @@ contract Kite is Initializable, IKite {
 
     modifier onlyFactory() {
         if (msg.sender != factory) revert IGeneralErrors.OnlyFactory();
+        _;
+    }
+
+    modifier onlySelf() {
+        if (msg.sender != address(this)) revert IGeneralErrors.OnlySelf();
         _;
     }
 
@@ -72,7 +77,6 @@ contract Kite is Initializable, IKite {
             revert IGeneralErrors.ZeroAddress();
         }
 
-        // CCTP burns an ERC-20 (USDC), never the native token
         if (
             !Common.isZeroAddress(transfer.cctp.tokenMessenger) &&
             Common.isZeroAddress(transfer.settlementTokenAddress)
@@ -147,8 +151,6 @@ contract Kite is Initializable, IKite {
             totalFees
         );
 
-        // Overpayment goes back last and must not block settlement: if the refund
-        // address can't take it, it stays here for operator to recover.
         if (
             excess != 0 &&
             Common.trySend(
@@ -166,30 +168,29 @@ contract Kite is Initializable, IKite {
         }
     }
 
-    // burns the net amount through CCTP when the transfer has a leg; otherwise, or
-    // if the burn fails, pays settlementRecipient (the app's own address here)
     function _payOut(
         ITransfer.Transfer memory transfer,
         uint256 amount
     ) private returns (address) {
-        ICctp.Cctp memory cctp = transfer.cctp;
+        ICCTP.CCTP memory cctp = transfer.cctp;
         IERC20 token = IERC20(transfer.settlementTokenAddress);
 
         if (!Common.isZeroAddress(cctp.tokenMessenger)) {
             token.forceApprove(cctp.tokenMessenger, amount);
 
             try this.burn(cctp, transfer.settlementTokenAddress, amount) {
-                emit IKite.CctpBurned(
+                emit IKite.CCTPBurned(
                     transfer.id,
                     cctp.destinationDomain,
                     cctp.mintRecipient,
                     amount,
                     cctp.maxFee
                 );
+
                 return cctp.tokenMessenger;
             } catch (bytes memory reason) {
                 token.forceApprove(cctp.tokenMessenger, 0);
-                emit IKite.CctpFailed(transfer.id, reason);
+                emit IKite.CCTPFailed(transfer.id, reason);
             }
         }
 
@@ -198,18 +199,17 @@ contract Kite is Initializable, IKite {
             transfer.settlementRecipient,
             amount
         );
+
         return transfer.settlementRecipient;
     }
 
-    // external so settle can try it; only this contract may call it
     function burn(
-        ICctp.Cctp calldata cctp,
+        ICCTP.CCTP calldata cctp,
         address token,
         uint256 amount
-    ) external {
-        if (msg.sender != address(this)) revert IGeneralErrors.OnlySelf();
-
+    ) external onlySelf {
         ITokenMessengerV2 messenger = ITokenMessengerV2(cctp.tokenMessenger);
+
         if (cctp.hookData.length == 0) {
             messenger.depositForBurn(
                 amount,
@@ -258,8 +258,6 @@ contract Kite is Initializable, IKite {
                 balance
             );
 
-            // refund destination may be a contract that rejects ETH
-            // in that case, leave the funds here so operator can recover them
             if (success) amountRefunded = balance;
         }
 
@@ -288,7 +286,9 @@ contract Kite is Initializable, IKite {
             status == IKite.Status.Open &&
             (token == transfer.payInTokenAddress ||
                 token == transfer.settlementTokenAddress)
-        ) revert IGeneralErrors.RecoveryNotAllowed();
+        ) {
+            revert IGeneralErrors.RecoveryNotAllowed();
+        }
 
         address to = Common.isZeroAddress(destinationAddress)
             ? transfer.refundAddress
