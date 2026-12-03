@@ -50,6 +50,16 @@ interface IKite {
         uint256 amount
     );
 
+    event CCTPBurned(
+        bytes32 indexed transferId,
+        uint32 indexed destinationDomain,
+        bytes32 mintRecipient,
+        uint256 amount,
+        uint256 maxFee
+    );
+
+    event CCTPFailed(bytes32 indexed transferId, bytes reason);
+
     event Recovered(
         bytes32 indexed transferId,
         address indexed token,

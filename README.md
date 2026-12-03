@@ -11,6 +11,8 @@ A Kite server creates a transfer: who gets paid, in which token, the minimum to 
 3. **Refunding**: `KiteFactory.refund(transfer)` returns whatever the contract holds to the refund address. Before expiry only the operator can call it; after expiry anyone can, so a customer is never stuck waiting on the server.
 4. **Recovering**: `KiteFactory.recover(transfer, token, to)` lets the operator retrieve tokens left behind, such as ones sent after settlement or a refund the refund address couldn't accept.
 
+**CCTP payouts**: a transfer can carry a `cctp` leg (`tokenMessenger` non-zero). After fees, `settle` burns the rest through Circle's `TokenMessengerV2` (`depositForBurnWithHook` when `hookData` is set) and emits `CCTPBurned`. If the burn reverts, the rest goes to `settlementRecipient` and `CCTPFailed` is emitted, so settlement never fails because of CCTP. The leg is part of the transfer, so it changes the predicted address.
+
 `deploy`, `settle` and `recover` need the operator role, which the admin grants.
 
 Details worth knowing:

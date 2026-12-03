@@ -4,13 +4,19 @@ pragma solidity ^0.8.20;
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {IGeneralErrors} from "./interfaces/IGeneralErrors.sol";
 import {ITransfer} from "./interfaces/types/ITransfer.sol";
+import {ICCTP} from "./interfaces/types/ICCTP.sol";
 import {IFee} from "./interfaces/types/IFee.sol";
 import {Deployer} from "./libraries/Deployer.sol";
 import {Constants} from "./libraries/Constants.sol";
 import {Common} from "./libraries/Common.sol";
 import {IKite} from "./interfaces/IKite.sol";
+import {ITokenMessengerV2} from "./interfaces/ITokenMessengerV2.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 contract Kite is Initializable, IKite {
+    using SafeERC20 for IERC20;
+
     address public immutable factory;
     IKite.Status public status;
 
@@ -25,6 +31,11 @@ contract Kite is Initializable, IKite {
 
     modifier onlyFactory() {
         if (msg.sender != factory) revert IGeneralErrors.OnlyFactory();
+        _;
+    }
+
+    modifier onlySelf() {
+        if (msg.sender != address(this)) revert IGeneralErrors.OnlySelf();
         _;
     }
 
@@ -64,6 +75,13 @@ contract Kite is Initializable, IKite {
             Common.isZeroAddress(transfer.routerAddress)
         ) {
             revert IGeneralErrors.ZeroAddress();
+        }
+
+        if (
+            !Common.isZeroAddress(transfer.cctp.tokenMessenger) &&
+            Common.isZeroAddress(transfer.settlementTokenAddress)
+        ) {
+            revert IGeneralErrors.InvalidConfig();
         }
 
         status = IKite.Status.Open;
@@ -121,15 +139,11 @@ contract Kite is Initializable, IKite {
             );
         }
 
-        Common.send(
-            transfer.settlementTokenAddress,
-            transfer.settlementRecipient,
-            amountOut - totalFees
-        );
+        address recipient = _payOut(transfer, amountOut - totalFees);
 
         emit IKite.Settled(
             transfer.id,
-            transfer.settlementRecipient,
+            recipient,
             transfer.settlementTokenAddress,
             transfer.payInTokenAddress,
             transfer.amountIn,
@@ -137,8 +151,6 @@ contract Kite is Initializable, IKite {
             totalFees
         );
 
-        // Overpayment goes back last and must not block settlement: if the refund
-        // address can't take it, it stays here for operator to recover.
         if (
             excess != 0 &&
             Common.trySend(
@@ -152,6 +164,72 @@ contract Kite is Initializable, IKite {
                 transfer.payInTokenAddress,
                 transfer.refundAddress,
                 excess
+            );
+        }
+    }
+
+    function _payOut(
+        ITransfer.Transfer memory transfer,
+        uint256 amount
+    ) private returns (address) {
+        ICCTP.CCTP memory cctp = transfer.cctp;
+        IERC20 token = IERC20(transfer.settlementTokenAddress);
+
+        if (!Common.isZeroAddress(cctp.tokenMessenger)) {
+            token.forceApprove(cctp.tokenMessenger, amount);
+
+            try this.burn(cctp, transfer.settlementTokenAddress, amount) {
+                emit IKite.CCTPBurned(
+                    transfer.id,
+                    cctp.destinationDomain,
+                    cctp.mintRecipient,
+                    amount,
+                    cctp.maxFee
+                );
+
+                return cctp.tokenMessenger;
+            } catch (bytes memory reason) {
+                token.forceApprove(cctp.tokenMessenger, 0);
+                emit IKite.CCTPFailed(transfer.id, reason);
+            }
+        }
+
+        Common.send(
+            transfer.settlementTokenAddress,
+            transfer.settlementRecipient,
+            amount
+        );
+
+        return transfer.settlementRecipient;
+    }
+
+    function burn(
+        ICCTP.CCTP calldata cctp,
+        address token,
+        uint256 amount
+    ) external onlySelf {
+        ITokenMessengerV2 messenger = ITokenMessengerV2(cctp.tokenMessenger);
+
+        if (cctp.hookData.length == 0) {
+            messenger.depositForBurn(
+                amount,
+                cctp.destinationDomain,
+                cctp.mintRecipient,
+                token,
+                cctp.destinationCaller,
+                cctp.maxFee,
+                cctp.minFinalityThreshold
+            );
+        } else {
+            messenger.depositForBurnWithHook(
+                amount,
+                cctp.destinationDomain,
+                cctp.mintRecipient,
+                token,
+                cctp.destinationCaller,
+                cctp.maxFee,
+                cctp.minFinalityThreshold,
+                cctp.hookData
             );
         }
     }
@@ -180,8 +258,6 @@ contract Kite is Initializable, IKite {
                 balance
             );
 
-            // refund destination may be a contract that rejects ETH
-            // in that case, leave the funds here so operator can recover them
             if (success) amountRefunded = balance;
         }
 
@@ -210,7 +286,9 @@ contract Kite is Initializable, IKite {
             status == IKite.Status.Open &&
             (token == transfer.payInTokenAddress ||
                 token == transfer.settlementTokenAddress)
-        ) revert IGeneralErrors.RecoveryNotAllowed();
+        ) {
+            revert IGeneralErrors.RecoveryNotAllowed();
+        }
 
         address to = Common.isZeroAddress(destinationAddress)
             ? transfer.refundAddress

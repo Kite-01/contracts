@@ -7,6 +7,7 @@ import {Kite, IKite, IGeneralErrors} from "../Kite.sol";
 import {Test, Vm} from "forge-std/Test.sol";
 import {ITransfer} from "../interfaces/types/ITransfer.sol";
 import {IFee} from "../interfaces/types/IFee.sol";
+import {ICCTP} from "../interfaces/types/ICCTP.sol";
 import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
@@ -18,6 +19,7 @@ import {SwapRouter_Mock} from "./mocks/SwapRouter_Mock.sol";
 import {ERC20_Mock} from "./mocks/ERC20_Mock.sol";
 import {WETH9_Mock} from "./mocks/WETH9_Mock.sol";
 import {Reenterer} from "./mocks/Reenterer.sol";
+import {TokenMessengerV2_Mock} from "./mocks/TokenMessengerV2_Mock.sol";
 
 contract KiteTest is Test {
     KiteFactory factory;
@@ -109,7 +111,8 @@ contract KiteTest is Test {
                 expiresAt: block.timestamp + 1 hours,
                 routerAddress: address(router),
                 poolFeeTier: 3000,
-                implementation: factory.implementation()
+                implementation: factory.implementation(),
+                cctp: ICCTP.CCTP(address(0), 0, 0, 0, "", 0, 0)
             });
     }
 
@@ -1162,5 +1165,137 @@ contract KiteTest is Test {
         KiteFactory logic = new KiteFactory();
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         logic.initialize(admin, operator);
+    }
+
+    function cctpTransfer(
+        bytes memory hookData
+    ) internal returns (ITransfer.Transfer memory t, TokenMessengerV2_Mock m) {
+        m = new TokenMessengerV2_Mock();
+        t = transfer(id(), address(usdc), 100e6, address(usdc), 100e6, 1e6);
+        t.cctp = ICCTP.CCTP(
+            address(m),
+            27,
+            bytes32(uint256(0xf0)),
+            bytes32(uint256(0xf0)),
+            hookData,
+            0,
+            2000
+        );
+
+        usdc.mint(factory.predictAddress(t), 100e6);
+    }
+
+    function test_cctpBurnsNetAfterFees() public {
+        (ITransfer.Transfer memory t, TokenMessengerV2_Mock m) = cctpTransfer(
+            ""
+        );
+
+        vm.expectEmit(true, true, false, true);
+        emit IKite.CCTPBurned(t.id, 27, bytes32(uint256(0xf0)), 99e6, 0);
+        vm.prank(operator);
+        factory.settle(t);
+
+        assertEq(usdc.balanceOf(address(m)), 99e6);
+        assertEq(usdc.balanceOf(feeTo), 1e6);
+        assertEq(usdc.balanceOf(merchant), 0);
+        assertEq(m.domain(), 27);
+        assertEq(m.caller(), bytes32(uint256(0xf0)));
+        assertEq(m.finality(), 2000);
+        assertEq(m.hookData().length, 0);
+    }
+
+    function test_cctpBurnsWithHook() public {
+        (ITransfer.Transfer memory t, TokenMessengerV2_Mock m) = cctpTransfer(
+            hex"0102"
+        );
+
+        vm.prank(operator);
+        factory.settle(t);
+
+        assertEq(usdc.balanceOf(address(m)), 99e6);
+        assertEq(m.hookData(), hex"0102");
+    }
+
+    function test_cctpFailureFallsBackToRecipient() public {
+        (ITransfer.Transfer memory t, TokenMessengerV2_Mock m) = cctpTransfer(
+            ""
+        );
+        m.setFail(true);
+        address instance = factory.predictAddress(t);
+
+        vm.expectEmit(true, false, false, false);
+        emit IKite.CCTPFailed(t.id, "");
+        vm.prank(operator);
+        factory.settle(t);
+
+        assertEq(usdc.balanceOf(merchant), 99e6);
+        assertEq(usdc.balanceOf(feeTo), 1e6);
+        assertEq(usdc.allowance(instance, address(m)), 0);
+    }
+
+    function test_cctpRejectsNativeSettlement() public {
+        ITransfer.Transfer memory t = transfer(
+            id(),
+            address(0),
+            1 ether,
+            address(0),
+            1 ether,
+            0
+        );
+        t.cctp.tokenMessenger = address(new TokenMessengerV2_Mock());
+
+        vm.prank(operator);
+        vm.expectRevert(IGeneralErrors.InvalidConfig.selector);
+        factory.deploy(t);
+    }
+
+    function test_cctpBurnOnlyFromSelf() public {
+        (ITransfer.Transfer memory t, ) = cctpTransfer("");
+        address instance = deploy(t);
+
+        vm.expectRevert(IGeneralErrors.OnlySelf.selector);
+        Kite(payable(instance)).burn(t.cctp, address(usdc), 1);
+    }
+
+    // the server's src/shared/__tests__/cctp.test.ts pins the same salt
+    function test_cctpVector() public pure {
+        IFee.Fee[] memory fees = new IFee.Fee[](1);
+        fees[0] = IFee.Fee(
+            bytes32(uint256(0x1f2e3d4c5b6a49788695a4b3c2d1e0f9)),
+            address(0x2222222222222222222222222222222222222222),
+            50_000
+        );
+        bytes32 forwarder = 0x3de86ac50b47eaf2840fe23e48179551660fd1072fba6f445d4a6bd7af4ab93e;
+        bytes
+            memory shop = "GCFIRY65OQE7DFP5KLNS2PF2LVZMUZYJX4OZIEQ36N2IQANUB5XVYOJR";
+
+        ITransfer.Transfer memory t = ITransfer.Transfer({
+            id: bytes32(uint256(0x7d0c3a522f1e4b8a9c610f3e2d1c4b5a)),
+            payInTokenAddress: 0x036CbD53842c5426634e7929541eC2318f3dCF7e,
+            amountIn: 5_000_000,
+            settlementTokenAddress: 0x036CbD53842c5426634e7929541eC2318f3dCF7e,
+            settlementRecipient: 0x1111111111111111111111111111111111111111,
+            minAmountOut: 4_950_000,
+            fees: fees,
+            refundAddress: 0x3333333333333333333333333333333333333333,
+            expiresAt: 1_800_000_000,
+            routerAddress: address(0),
+            poolFeeTier: 0,
+            implementation: 0x5555555555555555555555555555555555555555,
+            cctp: ICCTP.CCTP(
+                0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA,
+                27,
+                forwarder,
+                forwarder,
+                bytes.concat(new bytes(28), bytes4(uint32(shop.length)), shop),
+                0,
+                2000
+            )
+        });
+
+        assertEq(
+            keccak256(abi.encode(t)),
+            0xf4d0916994e7b6c7b5f3f3410512f41ec03eb34d696cfb1354983a18e8990fc1
+        );
     }
 }
