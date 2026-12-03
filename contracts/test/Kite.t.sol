@@ -7,6 +7,7 @@ import {Kite, IKite, IGeneralErrors} from "../Kite.sol";
 import {Test, Vm} from "forge-std/Test.sol";
 import {ITransfer} from "../interfaces/types/ITransfer.sol";
 import {IFee} from "../interfaces/types/IFee.sol";
+import {ICctp} from "../interfaces/types/ICctp.sol";
 import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
@@ -18,6 +19,7 @@ import {SwapRouter_Mock} from "./mocks/SwapRouter_Mock.sol";
 import {ERC20_Mock} from "./mocks/ERC20_Mock.sol";
 import {WETH9_Mock} from "./mocks/WETH9_Mock.sol";
 import {Reenterer} from "./mocks/Reenterer.sol";
+import {TokenMessengerV2_Mock} from "./mocks/TokenMessengerV2_Mock.sol";
 
 contract KiteTest is Test {
     KiteFactory factory;
@@ -109,7 +111,8 @@ contract KiteTest is Test {
                 expiresAt: block.timestamp + 1 hours,
                 routerAddress: address(router),
                 poolFeeTier: 3000,
-                implementation: factory.implementation()
+                implementation: factory.implementation(),
+                cctp: ICctp.Cctp(address(0), 0, 0, 0, "", 0, 0)
             });
     }
 
@@ -1162,5 +1165,94 @@ contract KiteTest is Test {
         KiteFactory logic = new KiteFactory();
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         logic.initialize(admin, operator);
+    }
+
+    function cctpTransfer(
+        bytes memory hookData
+    ) internal returns (ITransfer.Transfer memory t, TokenMessengerV2_Mock m) {
+        m = new TokenMessengerV2_Mock();
+        t = transfer(id(), address(usdc), 100e6, address(usdc), 100e6, 1e6);
+        t.cctp = ICctp.Cctp(
+            address(m),
+            27,
+            bytes32(uint256(0xf0)),
+            bytes32(uint256(0xf0)),
+            hookData,
+            0,
+            2000
+        );
+        usdc.mint(factory.predictAddress(t), 100e6);
+    }
+
+    function test_cctpBurnsNetAfterFees() public {
+        (ITransfer.Transfer memory t, TokenMessengerV2_Mock m) = cctpTransfer(
+            ""
+        );
+
+        vm.expectEmit(true, true, false, true);
+        emit IKite.CctpBurned(t.id, 27, bytes32(uint256(0xf0)), 99e6, 0);
+        vm.prank(operator);
+        factory.settle(t);
+
+        assertEq(usdc.balanceOf(address(m)), 99e6);
+        assertEq(usdc.balanceOf(feeTo), 1e6);
+        assertEq(usdc.balanceOf(merchant), 0);
+        assertEq(m.domain(), 27);
+        assertEq(m.caller(), bytes32(uint256(0xf0)));
+        assertEq(m.finality(), 2000);
+        assertEq(m.hookData().length, 0);
+    }
+
+    function test_cctpBurnsWithHook() public {
+        (ITransfer.Transfer memory t, TokenMessengerV2_Mock m) = cctpTransfer(
+            hex"0102"
+        );
+
+        vm.prank(operator);
+        factory.settle(t);
+
+        assertEq(usdc.balanceOf(address(m)), 99e6);
+        assertEq(m.hookData(), hex"0102");
+    }
+
+    function test_cctpFailureFallsBackToRecipient() public {
+        (ITransfer.Transfer memory t, TokenMessengerV2_Mock m) = cctpTransfer(
+            ""
+        );
+        m.setFail(true);
+        address instance = factory.predictAddress(t);
+
+        vm.expectEmit(true, false, false, false);
+        emit IKite.CctpFailed(t.id, "");
+        vm.prank(operator);
+        factory.settle(t);
+
+        assertEq(usdc.balanceOf(merchant), 99e6);
+        assertEq(usdc.balanceOf(feeTo), 1e6);
+        assertEq(usdc.allowance(instance, address(m)), 0);
+    }
+
+    function test_cctpRejectsNativeSettlement() public {
+        ITransfer.Transfer memory t = transfer(
+            id(),
+            address(0),
+            1 ether,
+            address(0),
+            1 ether,
+            0
+        );
+        t.cctp.tokenMessenger = address(new TokenMessengerV2_Mock());
+
+        vm.prank(operator);
+        vm.expectRevert(IGeneralErrors.InvalidConfig.selector);
+        factory.deploy(t);
+    }
+
+    function test_cctpBurnOnlyFromSelf() public {
+        (ITransfer.Transfer memory t, ) = cctpTransfer("");
+        address instance = deploy(t);
+
+        vm.expectRevert(IGeneralErrors.OnlySelf.selector);
+        Kite(payable(instance)).burn(t.cctp, address(usdc), 1);
     }
 }

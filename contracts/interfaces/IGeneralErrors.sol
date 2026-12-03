@@ -13,6 +13,7 @@ interface IGeneralErrors {
     error NativeNotAccepted();
     error RecoveryNotAllowed();
     error OnlyFactory();
+    error OnlySelf();
     error InsufficientGas();
     error RefundFailed(address to);
     error UnknownImplementation(address implementation);

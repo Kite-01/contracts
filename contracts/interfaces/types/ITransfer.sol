@@ -2,6 +2,7 @@
 pragma solidity ^0.8.20;
 
 import {IFee} from "./IFee.sol";
+import {ICctp} from "./ICctp.sol";
 
 interface ITransfer {
     struct Transfer {
@@ -19,5 +20,6 @@ interface ITransfer {
         // when token in and out is not same
         uint24 poolFeeTier;
         address implementation;
+        ICctp.Cctp cctp;
     }
 }

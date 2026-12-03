@@ -4,13 +4,19 @@ pragma solidity ^0.8.20;
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {IGeneralErrors} from "./interfaces/IGeneralErrors.sol";
 import {ITransfer} from "./interfaces/types/ITransfer.sol";
+import {ICctp} from "./interfaces/types/ICctp.sol";
 import {IFee} from "./interfaces/types/IFee.sol";
 import {Deployer} from "./libraries/Deployer.sol";
 import {Constants} from "./libraries/Constants.sol";
 import {Common} from "./libraries/Common.sol";
 import {IKite} from "./interfaces/IKite.sol";
+import {ITokenMessengerV2} from "./interfaces/ITokenMessengerV2.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 contract Kite is Initializable, IKite {
+    using SafeERC20 for IERC20;
+
     address public immutable factory;
     IKite.Status public status;
 
@@ -64,6 +70,14 @@ contract Kite is Initializable, IKite {
             Common.isZeroAddress(transfer.routerAddress)
         ) {
             revert IGeneralErrors.ZeroAddress();
+        }
+
+        // CCTP burns an ERC-20 (USDC), never the native token
+        if (
+            !Common.isZeroAddress(transfer.cctp.tokenMessenger) &&
+            Common.isZeroAddress(transfer.settlementTokenAddress)
+        ) {
+            revert IGeneralErrors.InvalidConfig();
         }
 
         status = IKite.Status.Open;
@@ -121,15 +135,11 @@ contract Kite is Initializable, IKite {
             );
         }
 
-        Common.send(
-            transfer.settlementTokenAddress,
-            transfer.settlementRecipient,
-            amountOut - totalFees
-        );
+        address recipient = _payOut(transfer, amountOut - totalFees);
 
         emit IKite.Settled(
             transfer.id,
-            transfer.settlementRecipient,
+            recipient,
             transfer.settlementTokenAddress,
             transfer.payInTokenAddress,
             transfer.amountIn,
@@ -152,6 +162,74 @@ contract Kite is Initializable, IKite {
                 transfer.payInTokenAddress,
                 transfer.refundAddress,
                 excess
+            );
+        }
+    }
+
+    // burns the net amount through CCTP when the transfer has a leg; otherwise, or
+    // if the burn fails, pays settlementRecipient (the app's own address here)
+    function _payOut(
+        ITransfer.Transfer memory transfer,
+        uint256 amount
+    ) private returns (address) {
+        ICctp.Cctp memory cctp = transfer.cctp;
+        IERC20 token = IERC20(transfer.settlementTokenAddress);
+
+        if (!Common.isZeroAddress(cctp.tokenMessenger)) {
+            token.forceApprove(cctp.tokenMessenger, amount);
+
+            try this.burn(cctp, transfer.settlementTokenAddress, amount) {
+                emit IKite.CctpBurned(
+                    transfer.id,
+                    cctp.destinationDomain,
+                    cctp.mintRecipient,
+                    amount,
+                    cctp.maxFee
+                );
+                return cctp.tokenMessenger;
+            } catch (bytes memory reason) {
+                token.forceApprove(cctp.tokenMessenger, 0);
+                emit IKite.CctpFailed(transfer.id, reason);
+            }
+        }
+
+        Common.send(
+            transfer.settlementTokenAddress,
+            transfer.settlementRecipient,
+            amount
+        );
+        return transfer.settlementRecipient;
+    }
+
+    // external so settle can try it; only this contract may call it
+    function burn(
+        ICctp.Cctp calldata cctp,
+        address token,
+        uint256 amount
+    ) external {
+        if (msg.sender != address(this)) revert IGeneralErrors.OnlySelf();
+
+        ITokenMessengerV2 messenger = ITokenMessengerV2(cctp.tokenMessenger);
+        if (cctp.hookData.length == 0) {
+            messenger.depositForBurn(
+                amount,
+                cctp.destinationDomain,
+                cctp.mintRecipient,
+                token,
+                cctp.destinationCaller,
+                cctp.maxFee,
+                cctp.minFinalityThreshold
+            );
+        } else {
+            messenger.depositForBurnWithHook(
+                amount,
+                cctp.destinationDomain,
+                cctp.mintRecipient,
+                token,
+                cctp.destinationCaller,
+                cctp.maxFee,
+                cctp.minFinalityThreshold,
+                cctp.hookData
             );
         }
     }
