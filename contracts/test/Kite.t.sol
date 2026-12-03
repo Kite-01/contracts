@@ -1255,4 +1255,45 @@ contract KiteTest is Test {
         vm.expectRevert(IGeneralErrors.OnlySelf.selector);
         Kite(payable(instance)).burn(t.cctp, address(usdc), 1);
     }
+
+    // the server's src/shared/__tests__/cctp.test.ts pins the same salt
+    function test_cctpVector() public pure {
+        IFee.Fee[] memory fees = new IFee.Fee[](1);
+        fees[0] = IFee.Fee(
+            bytes32(uint256(0x1f2e3d4c5b6a49788695a4b3c2d1e0f9)),
+            address(0x2222222222222222222222222222222222222222),
+            50_000
+        );
+        bytes32 forwarder = 0x3de86ac50b47eaf2840fe23e48179551660fd1072fba6f445d4a6bd7af4ab93e;
+        bytes memory shop = "GCFIRY65OQE7DFP5KLNS2PF2LVZMUZYJX4OZIEQ36N2IQANUB5XVYOJR";
+
+        ITransfer.Transfer memory t = ITransfer.Transfer({
+            id: bytes32(uint256(0x7d0c3a522f1e4b8a9c610f3e2d1c4b5a)),
+            payInTokenAddress: 0x036CbD53842c5426634e7929541eC2318f3dCF7e,
+            amountIn: 5_000_000,
+            settlementTokenAddress: 0x036CbD53842c5426634e7929541eC2318f3dCF7e,
+            settlementRecipient: 0x1111111111111111111111111111111111111111,
+            minAmountOut: 4_950_000,
+            fees: fees,
+            refundAddress: 0x3333333333333333333333333333333333333333,
+            expiresAt: 1_800_000_000,
+            routerAddress: address(0),
+            poolFeeTier: 0,
+            implementation: 0x5555555555555555555555555555555555555555,
+            cctp: ICctp.Cctp(
+                0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA,
+                27,
+                forwarder,
+                forwarder,
+                bytes.concat(new bytes(28), bytes4(uint32(shop.length)), shop),
+                0,
+                2000
+            )
+        });
+
+        assertEq(
+            keccak256(abi.encode(t)),
+            0xf4d0916994e7b6c7b5f3f3410512f41ec03eb34d696cfb1354983a18e8990fc1
+        );
+    }
 }
